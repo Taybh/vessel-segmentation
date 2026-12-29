@@ -4,8 +4,11 @@ Evaluate trained SAM models on the held-out TEST set (patch level).
 - Test set   = all volumes in config["test_dir"] (separate folder, never used in training).
 - Val set    = the same 20 % validation volumes as in train.py (same split + seed);
                used ONLY to choose the probability threshold.
-- Prompts    = tight ground-truth bounding boxes (no random jitter), same as validation.
-- Checkpoint = best_model.pt of every (fine_tune_method, loss) in config.yaml.
+- Prompts    = config["prompt_mode"]: "none" = image only (realistic: no GT info at test
+               time), "gt_box" = tight ground-truth boxes (old setup, upper bound).
+- Checkpoint = config["test_checkpoint"] (default best_model.pt = lowest val loss)
+               of every (fine_tune_method, loss) in config.yaml.
+- Threshold tuned on val by mean per-patch Dice (as before).
 
 Outputs (in test_output_dir):
   test_summary.csv          one row per model: test metrics at threshold 0.5 and at the
@@ -16,7 +19,6 @@ Outputs (in test_output_dir):
 
 import csv
 import os
-from functools import partial
 
 # On Apple GPUs (MPS), fall back to CPU for unsupported ops. Must be set before importing torch.
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
@@ -33,22 +35,12 @@ from dataset import (
     PatchDataset,
     find_data_mask_pairs,
     split_train_val,
-    get_bounding_box,
+    box_functions,
     strip_nii_suffix,
 )
-from model import (
-    build_sam_finetune_mask_decoder,
-    build_sam_finetune_lora,
-    build_sam_finetune_adapter,
-)
+from model import build_model, predict_masks
 from utils import load_config, set_seed, get_device, load_checkpoint
 
-
-MODEL_BUILDERS = {
-    "mask_decoder": build_sam_finetune_mask_decoder,
-    "lora": build_sam_finetune_lora,
-    "adapter": build_sam_finetune_adapter,
-}
 
 METRICS = ["dice", "iou", "precision", "recall", "cldice", "pred_fg", "gt_fg"]
 
@@ -74,7 +66,7 @@ def build_eval_dataset(pairs, processor, config, preload):
     return PatchDataset(
         pairs=pairs,
         processor=processor,
-        get_bounding_box_fn=partial(get_bounding_box, perturb=False),   # fixed, tight boxes
+        get_bounding_box_fn=box_functions(config.get("prompt_mode", "gt_box"))[1],  # None or tight boxes
         patch_size=config["patch_size"],
         step=config["step"],
         normalize=True,
@@ -163,6 +155,11 @@ def summarize(rows):
     out["dice_global"] = 2 * tp / max(2 * tp + fp + fn, 1)
     out["precision_global"] = tp / max(tp + fp, 1)
     out["recall_global"] = tp / max(tp + fn, 1)
+
+    # mean Dice over patches that contain vessels only (comparable to the old positive_only runs)
+    pos = [r["dice"] for r in rows if r["tp"] + r["fn"] > 0]
+    out["n_patches_with_vessels"] = len(pos)
+    out["dice_mean_vessel_patches"] = float(np.mean(pos)) if pos else float("nan")
     return out
 
 
@@ -178,14 +175,8 @@ def evaluate(model, loader, dataset, device, thresholds, desc):
     i = 0
 
     for batch in tqdm(loader, desc=desc, leave=False):
-        pixel_values = batch["pixel_values"].to(device)
-        input_boxes = batch["input_boxes"].to(device)
         gt_masks = batch["ground_truth_mask"]
-
-        outputs = model(pixel_values=pixel_values, input_boxes=input_boxes, multimask_output=False)
-        pred = outputs.pred_masks
-        if pred.ndim == 5:
-            pred = pred.squeeze(2)
+        pred = predict_masks(model, batch, device)
         if gt_masks.ndim == 3:
             gt_masks = gt_masks.unsqueeze(1)
         if pred.shape[-2:] != gt_masks.shape[-2:]:
@@ -223,7 +214,8 @@ def write_csv(path, rows):
 
 
 def short(s):
-    return (f"Dice {s['dice_mean']:.4f}+-{s['dice_std']:.3f} | IoU {s['iou_mean']:.4f} | "
+    return (f"Dice global {s['dice_global']:.4f} | Dice mean {s['dice_mean']:.4f}+-{s['dice_std']:.3f} "
+            f"(vessel patches {s['dice_mean_vessel_patches']:.4f}) | IoU {s['iou_mean']:.4f} | "
             f"Prec {s['precision_mean']:.4f} | Rec {s['recall_mean']:.4f} | "
             f"clDice {s['cldice_mean']:.4f} | pred fg {100 * s['pred_fg_mean']:.2f}% "
             f"(GT {100 * s['gt_fg_mean']:.2f}%)")
@@ -245,7 +237,10 @@ def main():
     thresholds = sorted({float(t) for t in config.get("eval_thresholds", [default_t])} | {default_t})
     tune = bool(config.get("tune_threshold_on_val", True))
 
-    out_dir = config.get("test_output_dir", os.path.join(config["checkpoint_dir"], "test_results"))
+    ckpt_name = config.get("test_checkpoint", "best_model.pt")
+    out_dir = config.get("test_output_dir") or os.path.join(
+        config["checkpoint_dir"], "test_results", os.path.splitext(ckpt_name)[0])
+    print(f"Prompt mode: {config.get('prompt_mode', 'gt_box')} | checkpoint: {ckpt_name} | output: {out_dir}")
     os.makedirs(os.path.join(out_dir, "per_patch"), exist_ok=True)
 
     processor = SamProcessor.from_pretrained(config["model_name"])
@@ -270,14 +265,14 @@ def main():
     # ---------------- models ----------------
     for method in config["fine_tune_methods"]:
         for loss_name in config["loss_names"]:
-            ckpt_path = os.path.join(config["checkpoint_dir"], method, loss_name, "best_model.pt")
+            ckpt_path = os.path.join(config["checkpoint_dir"], method, loss_name, ckpt_name)
             if not os.path.exists(ckpt_path):
                 print(f"\nSKIP {method} + {loss_name}: {ckpt_path} not found")
                 continue
 
             print(f"\n=== {method} + {loss_name} ===")
             ckpt = load_checkpoint(ckpt_path)
-            model = MODEL_BUILDERS[method](config["model_name"])
+            model = build_model(config, method)
             model.load_state_dict(ckpt["model_state_dict"])
             model.to(device)
             print(f"Checkpoint: epoch {ckpt['epoch']}, val loss {ckpt['val_loss']:.6f}")
@@ -299,7 +294,9 @@ def main():
                                    "split": "test", "threshold": t, **summarize(test_rec[t])})
 
             base = {"fine_tune_method": method, "loss_name": loss_name,
-                    "checkpoint_epoch": ckpt["epoch"], "checkpoint_val_loss": ckpt["val_loss"]}
+                    "checkpoint": ckpt_name, "checkpoint_epoch": ckpt["epoch"],
+                    "checkpoint_val_loss": ckpt["val_loss"],
+                    "prompt_mode": config.get("prompt_mode", "gt_box")}
 
             s_default = summarize(test_rec[default_t])
             summary_rows.append({**base, "threshold": default_t, "threshold_source": "default", **s_default})
@@ -323,12 +320,12 @@ def main():
 
     # ---------------- overview ----------------
     print("\n" + "=" * 110)
-    print(f"{'method':<8}{'loss':<15}{'thr':>5}{'Dice':>9}{'IoU':>9}{'Prec':>9}{'Rec':>9}"
+    print(f"{'method':<8}{'loss':<15}{'thr':>5}{'DiceGlob':>9}{'Dice':>9}{'IoU':>9}{'Prec':>9}{'Rec':>9}"
           f"{'clDice':>9}{'predFG%':>9}")
     print("-" * 110)
     for r in summary_rows:
         print(f"{r['fine_tune_method']:<8}{r['loss_name']:<15}{r['threshold']:>5}"
-              f"{r['dice_mean']:>9.4f}{r['iou_mean']:>9.4f}{r['precision_mean']:>9.4f}"
+              f"{r['dice_global']:>9.4f}{r['dice_mean']:>9.4f}{r['iou_mean']:>9.4f}{r['precision_mean']:>9.4f}"
               f"{r['recall_mean']:>9.4f}{r['cldice_mean']:>9.4f}{100 * r['pred_fg_mean']:>9.2f}")
     print("=" * 110)
     print(f"Results saved in {out_dir}")

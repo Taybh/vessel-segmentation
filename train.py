@@ -15,11 +15,7 @@ from tqdm import tqdm
 from transformers import SamProcessor
 
 from dataset import create_datasets_and_loaders
-from model import (
-    build_sam_finetune_mask_decoder,
-    build_sam_finetune_lora,
-    build_sam_finetune_adapter,
-)
+from model import build_model, predict_masks
 from losses import get_loss_function, dice_score, iou_score
 from utils import (
     load_config,
@@ -30,13 +26,6 @@ from utils import (
     load_checkpoint,
     set_rng_state,
 )
-
-
-MODEL_BUILDERS = {
-    "mask_decoder": build_sam_finetune_mask_decoder,
-    "lora": build_sam_finetune_lora,
-    "adapter": build_sam_finetune_adapter,
-}
 
 
 # ---------------------------------------------------------------------------
@@ -87,7 +76,9 @@ def plot_curves(history, best_epoch, out_path, title):
     ax1.set_ylabel("loss")
     ax1.set_title("Loss")
 
-    ax2.plot(epochs, [r["val_dice"] for r in history], label="val Dice")
+    if "val_dice_global" in history[0]:
+        ax2.plot(epochs, [r["val_dice_global"] for r in history], label="val Dice (global)")
+    ax2.plot(epochs, [r["val_dice"] for r in history], label="val Dice (patch mean)")
     ax2.plot(epochs, [r["val_iou"] for r in history], label="val IoU")
     ax2.set_xlabel("epoch")
     ax2.set_ylim(0, 1)
@@ -129,37 +120,23 @@ def update_experiments_summary(path, summary):
 # Train / validation
 # ---------------------------------------------------------------------------
 
+def prepare(model, batch, device):
+    """Prediction (B, 1, H, W) and ground truth (B, 1, H, W) for one batch."""
+    gt = batch["ground_truth_mask"].float().to(device)
+    if gt.ndim == 3:
+        gt = gt.unsqueeze(1)
+    pred = predict_masks(model, batch, device)
+    if pred.shape[-2:] != gt.shape[-2:]:
+        pred = F.interpolate(pred, size=gt.shape[-2:], mode="bilinear", align_corners=False)
+    return pred, gt
+
+
 def train_one_epoch(model, train_loader, optimizer, loss_fn, device):
     model.train()
     total_loss = 0.0
 
     for batch in tqdm(train_loader, desc="Training", leave=False):
-        pixel_values = batch["pixel_values"].to(device)
-        input_boxes = batch["input_boxes"].to(device)
-        ground_truth_masks = batch["ground_truth_mask"].float().to(device)
-
-        if ground_truth_masks.ndim == 3:
-            ground_truth_masks = ground_truth_masks.unsqueeze(1)
-
-        outputs = model(
-            pixel_values=pixel_values,
-            input_boxes=input_boxes,
-            multimask_output=False
-        )
-
-        predicted_masks = outputs.pred_masks
-
-        if predicted_masks.ndim == 5:
-            predicted_masks = predicted_masks.squeeze(2)
-
-        if predicted_masks.shape[-2:] != ground_truth_masks.shape[-2:]:
-            predicted_masks = F.interpolate(
-                predicted_masks,
-                size=ground_truth_masks.shape[-2:],
-                mode="bilinear",
-                align_corners=False
-            )
-
+        predicted_masks, ground_truth_masks = prepare(model, batch, device)
         loss = loss_fn(predicted_masks, ground_truth_masks)
 
         optimizer.zero_grad()
@@ -173,51 +150,30 @@ def train_one_epoch(model, train_loader, optimizer, loss_fn, device):
 
 def validate_one_epoch(model, val_loader, loss_fn, device, threshold=0.5):
     """
-    Returns a dict with val loss plus Dice / IoU and the predicted vs.
-    ground-truth foreground fraction. The foreground fraction shows
-    immediately if the model collapses to empty (all-background) masks.
+    Returns val loss (mean over batches), per-patch mean Dice / IoU, and the
+    GLOBAL Dice / precision / recall (TP, FP, FN summed over all validation
+    patches first). Global Dice is stable with empty patches, which only add
+    their false positives.
     """
     model.eval()
-    total_loss = 0.0
-    total_dice = 0.0
-    total_iou = 0.0
-    total_pred_fg = 0.0
-    total_gt_fg = 0.0
+    total_loss = total_dice = total_iou = total_pred_fg = total_gt_fg = 0.0
+    tp = fp = fn = 0.0
 
     with torch.no_grad():
         for batch in tqdm(val_loader, desc="Validation", leave=False):
-            pixel_values = batch["pixel_values"].to(device)
-            input_boxes = batch["input_boxes"].to(device)
-            ground_truth_masks = batch["ground_truth_mask"].float().to(device)
-
-            if ground_truth_masks.ndim == 3:
-                ground_truth_masks = ground_truth_masks.unsqueeze(1)
-
-            outputs = model(
-                pixel_values=pixel_values,
-                input_boxes=input_boxes,
-                multimask_output=False
-            )
-
-            predicted_masks = outputs.pred_masks
-
-            if predicted_masks.ndim == 5:
-                predicted_masks = predicted_masks.squeeze(2)
-
-            if predicted_masks.shape[-2:] != ground_truth_masks.shape[-2:]:
-                predicted_masks = F.interpolate(
-                    predicted_masks,
-                    size=ground_truth_masks.shape[-2:],
-                    mode="bilinear",
-                    align_corners=False
-                )
+            predicted_masks, ground_truth_masks = prepare(model, batch, device)
 
             loss = loss_fn(predicted_masks, ground_truth_masks)
             total_loss += loss.item()
 
             total_dice += dice_score(predicted_masks, ground_truth_masks, threshold)
             total_iou += iou_score(predicted_masks, ground_truth_masks, threshold)
-            total_pred_fg += (torch.sigmoid(predicted_masks) > threshold).float().mean().item()
+
+            pred_bin = (torch.sigmoid(predicted_masks) > threshold).float()
+            tp += (pred_bin * ground_truth_masks).sum().item()
+            fp += (pred_bin * (1 - ground_truth_masks)).sum().item()
+            fn += ((1 - pred_bin) * ground_truth_masks).sum().item()
+            total_pred_fg += pred_bin.mean().item()
             total_gt_fg += ground_truth_masks.mean().item()
 
     n = len(val_loader)
@@ -225,6 +181,9 @@ def validate_one_epoch(model, val_loader, loss_fn, device, threshold=0.5):
         "val_loss": total_loss / n,
         "val_dice": total_dice / n,
         "val_iou": total_iou / n,
+        "val_dice_global": 2 * tp / max(2 * tp + fp + fn, 1.0),
+        "val_precision_global": tp / max(tp + fp, 1.0),
+        "val_recall_global": tp / max(tp + fn, 1.0),
         "val_pred_fg": total_pred_fg / n,
         "val_gt_fg": total_gt_fg / n,
     }
@@ -234,11 +193,24 @@ def validate_one_epoch(model, val_loader, loss_fn, device, threshold=0.5):
 # One experiment = one (fine-tune method, loss) combination
 # ---------------------------------------------------------------------------
 
+# checkpoint selection: metric name -> True if higher is better
+SELECTION_METRICS = {"val_dice_global": True, "val_dice": True, "val_loss": False}
+
+
 def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader,
                    n_train_patches, n_val_patches, device):
 
-    epochs = config["epochs"]
+    epochs = int(config["epochs"])
     threshold = config.get("threshold", 0.5)
+    metric = config.get("best_checkpoint_metric", "val_loss")      # as before: lowest val loss
+    if metric not in SELECTION_METRICS:
+        raise ValueError(f"best_checkpoint_metric must be one of {list(SELECTION_METRICS)}")
+    higher_is_better = SELECTION_METRICS[metric]
+    patience = config.get("early_stopping_patience")          # None / 0 = no early stopping
+    patience = int(patience) if patience else None
+
+    def better(a, b):
+        return a > b + 1e-4 if higher_is_better else a < b - 1e-4
 
     run_dir = os.path.join(config["checkpoint_dir"], fine_tune_method, loss_name)
     best_path = os.path.join(run_dir, "best_model.pt")
@@ -253,11 +225,8 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     # Same seed for every experiment -> same init / data order / dropout -> fair comparison
     set_seed(config["seed"])
 
-    if fine_tune_method not in MODEL_BUILDERS:
-        raise ValueError(f"Unknown fine_tune_method: {fine_tune_method}")
-
     loss_fn = get_loss_function(loss_name)
-    model = MODEL_BUILDERS[fine_tune_method](config["model_name"]).to(device)
+    model = build_model(config, fine_tune_method).to(device)
     optimizer = torch.optim.AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=float(config["learning_rate"])   # float(): YAML reads "1e-4" as text
@@ -265,19 +234,21 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     n_trainable, n_total = count_parameters(model)
 
     start_epoch = 0
-    best_val_loss = float("inf")
+    best_score = -float("inf") if higher_is_better else float("inf")
     best_epoch = None
     history = []
+    stopped_early = False
 
     if resume:
         ckpt = load_checkpoint(last_path)
         model.load_state_dict(ckpt["model_state_dict"])
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
         start_epoch = ckpt["epoch"]
-        best_val_loss = ckpt["best_val_loss"]
-        best_epoch = ckpt["best_epoch"]
         history = ckpt["history"] or []
         set_rng_state(ckpt.get("rng_state"))
+        for r in history:                       # rebuild the best so far from the history
+            if r.get(metric) is not None and better(r[metric], best_score):
+                best_score, best_epoch = r[metric], r["epoch"]
 
     # ---------------- header ----------------
     log("=" * 90)
@@ -285,8 +256,12 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     log("=" * 90)
     log(f"Model:              {config['model_name']}")
     log(f"Trainable params:   {n_trainable:,} / {n_total:,} ({100 * n_trainable / n_total:.3f}%)")
+    log(f"Mask decoder:       {'trained' if config.get('train_mask_decoder', False) else 'frozen'}")
+    log(f"Prompt mode:        {config.get('prompt_mode', 'gt_box')}")
     log(f"Learning rate:      {config['learning_rate']}")
-    log(f"Epochs:             {epochs} (no early stopping)")
+    log(f"Epochs:             max {epochs}, early stopping "
+        f"{f'after {patience} epochs without improvement' if patience else 'off'}")
+    log(f"Best checkpoint by: {metric} ({'higher' if higher_is_better else 'lower'} is better)")
     log(f"Batch size:         {config['batch_size']}")
     log(f"Train / val patches:{n_train_patches:>7,} / {n_val_patches:,}")
     log(f"Seed:               {config['seed']}")
@@ -294,7 +269,7 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     log(f"Output dir:         {run_dir}")
     if resume:
         log(f"RESUMING from {last_path}: {start_epoch} epochs done, "
-            f"best val loss {best_val_loss:.6f} at epoch {best_epoch}")
+            f"best {metric} {best_score:.6f} at epoch {best_epoch}")
     elif os.path.exists(last_path):
         log("NOTE: an old last_model.pt exists but resume=false -> starting from scratch and overwriting it")
     log("-" * 90)
@@ -310,6 +285,7 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
             train_loss = train_one_epoch(model, train_loader, optimizer, loss_fn, device)
             val = validate_one_epoch(model, val_loader, loss_fn, device, threshold)
             val_loss = val["val_loss"]
+            score = val[metric]
 
             epoch_time = time.time() - epoch_start
 
@@ -317,20 +293,15 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
                 log(f"WARNING: non-finite loss at epoch {epoch + 1} "
                     f"(train {train_loss}, val {val_loss}) - learning rate may be too high")
 
-            prev_best_loss, prev_best_epoch = best_val_loss, best_epoch
-            is_best = val_loss < best_val_loss - 1e-5
+            prev_best, prev_best_epoch = best_score, best_epoch
+            is_best = math.isfinite(score) and better(score, best_score)
             if is_best:
-                best_val_loss = val_loss
-                best_epoch = epoch + 1
+                best_score, best_epoch = score, epoch + 1
 
             row = {
                 "epoch": epoch + 1,
                 "train_loss": train_loss,
-                "val_loss": val_loss,
-                "val_dice": val["val_dice"],
-                "val_iou": val["val_iou"],
-                "val_pred_fg": val["val_pred_fg"],
-                "val_gt_fg": val["val_gt_fg"],
+                **val,
                 "lr": optimizer.param_groups[0]["lr"],
                 "epoch_time_s": round(epoch_time, 1),
                 "is_best": is_best,
@@ -340,26 +311,25 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
 
             # ---------------- per-epoch line ----------------
             if is_best:
-                if prev_best_epoch is None:
-                    best_info = "* NEW BEST (first epoch)"
-                else:
-                    best_info = (f"* NEW BEST (improved {prev_best_loss - val_loss:.6f} "
-                                 f"from epoch {prev_best_epoch})")
+                best_info = ("* NEW BEST (first)" if prev_best_epoch is None else
+                             f"* NEW BEST ({metric} {prev_best:.5f} -> {score:.5f})")
             else:
-                best_info = (f"best {best_val_loss:.6f} @ epoch {best_epoch} "
+                best_info = (f"best {metric} {best_score:.5f} @ epoch {best_epoch} "
                              f"({epoch + 1 - best_epoch} epochs ago)")
 
             log(
                 f"Epoch {epoch + 1:03d}/{epochs} | "
-                f"train {train_loss:.6f} | val {val_loss:.6f} | "
-                f"Dice {val['val_dice']:.4f} IoU {val['val_iou']:.4f} | "
+                f"train {train_loss:.5f} | val {val_loss:.5f} | "
+                f"Dice glob {val['val_dice_global']:.4f} (P {val['val_precision_global']:.3f} "
+                f"R {val['val_recall_global']:.3f}) | Dice mean {val['val_dice']:.4f} | "
                 f"pred fg {100 * val['val_pred_fg']:.2f}% (GT {100 * val['val_gt_fg']:.2f}%) | "
                 f"{epoch_time:.0f}s | {best_info}"
             )
 
             if val["val_gt_fg"] > 0 and val["val_pred_fg"] < 0.1 * val["val_gt_fg"]:
-                log("   WARNING: model predicts <10% of the GT foreground -> "
-                    "collapsing towards empty masks?")
+                log("   WARNING: model predicts <10% of the GT foreground -> collapsing towards empty masks?")
+            if val["val_pred_fg"] > 0.5:
+                log("   WARNING: model predicts >50% of pixels as vessel -> collapsing towards all-foreground?")
 
             # ---------------- checkpoints ----------------
             ckpt_kwargs = dict(
@@ -370,18 +340,24 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
                 val_loss=val_loss,
                 loss_name=loss_name,
                 fine_tune_method=fine_tune_method,
-                best_val_loss=best_val_loss,
+                best_val_loss=best_score if metric == "val_loss" else None,
                 best_epoch=best_epoch,
                 history=history,
                 val_metrics=val,
             )
             if is_best:
                 save_checkpoint(best_path, **ckpt_kwargs)
-                log(f"   -> saved best_model.pt (epoch {epoch + 1}, val loss {val_loss:.6f})")
+                log(f"   -> saved best_model.pt (epoch {epoch + 1}, {metric} {score:.5f})")
             save_checkpoint(last_path, **ckpt_kwargs)   # overwritten every epoch, used for resuming
 
-            plot_curves(history, best_epoch, curves_png,
-                        f"{fine_tune_method} + {loss_name}")
+            plot_curves(history, best_epoch, curves_png, f"{fine_tune_method} + {loss_name}")
+
+            # ---------------- early stopping ----------------
+            if patience and best_epoch is not None and (epoch + 1 - best_epoch) >= patience:
+                stopped_early = True
+                log(f"EARLY STOPPING at epoch {epoch + 1}: no improvement of {metric} "
+                    f"for {patience} epochs (best at epoch {best_epoch}).")
+                break
 
         log(f"Training time this session: {(time.time() - run_start) / 60:.1f} min")
 
@@ -392,19 +368,20 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     summary = {
         "fine_tune_method": fine_tune_method,
         "loss_name": loss_name,
+        "prompt_mode": config.get("prompt_mode", "gt_box"),
+        "train_mask_decoder": bool(config.get("train_mask_decoder", False)),
         "learning_rate": config["learning_rate"],
         "trainable_params": n_trainable,
+        "selection_metric": metric,
         "epochs_completed": last_row["epoch"],
+        "stopped_early": stopped_early,
         "best_epoch": best_epoch,
-        "best_val_loss": best_row["val_loss"],
+        "best_val_dice_global": best_row["val_dice_global"],
         "best_val_dice": best_row["val_dice"],
-        "best_val_iou": best_row["val_iou"],
+        "best_val_loss": best_row["val_loss"],
         "best_train_loss": best_row["train_loss"],
+        "final_val_dice_global": last_row["val_dice_global"],
         "final_train_loss": last_row["train_loss"],
-        "final_val_loss": last_row["val_loss"],
-        "final_val_dice": last_row["val_dice"],
-        "max_val_dice": max(r["val_dice"] for r in history),
-        "max_val_dice_epoch": max(history, key=lambda r: r["val_dice"])["epoch"],
         "best_checkpoint": best_path,
         "last_checkpoint": last_path,
     }
@@ -415,21 +392,12 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     log("-" * 90)
     log(f"SUMMARY {fine_tune_method} + {loss_name}")
     log(f"  Best checkpoint:  epoch {best_epoch}/{last_row['epoch']} -> {best_path}")
-    log(f"    val loss {best_row['val_loss']:.6f} | val Dice {best_row['val_dice']:.4f} "
-        f"| val IoU {best_row['val_iou']:.4f} | train loss {best_row['train_loss']:.6f}")
-    log(f"  Final epoch:      val loss {last_row['val_loss']:.6f} | val Dice {last_row['val_dice']:.4f} "
-        f"| train loss {last_row['train_loss']:.6f}")
-    log(f"  Highest val Dice: {summary['max_val_dice']:.4f} at epoch {summary['max_val_dice_epoch']}")
-
-    # simple convergence hints
-    if best_epoch >= 0.9 * epochs:
-        log("  NOTE: best epoch is near the end -> val loss was still improving; "
-            "more epochs or a higher LR might help.")
-    elif best_epoch <= 0.3 * epochs:
-        log("  NOTE: best epoch is early -> later epochs did not improve val loss "
-            "(possible overfitting or LR too high). Check curves.png.")
-    if summary["max_val_dice_epoch"] != best_epoch:
-        log("  NOTE: the lowest val loss and the highest val Dice are at different epochs.")
+    log(f"    val Dice global {best_row['val_dice_global']:.4f} | val Dice mean {best_row['val_dice']:.4f} "
+        f"| val loss {best_row['val_loss']:.5f} | train loss {best_row['train_loss']:.5f}")
+    log(f"  Final epoch:      val Dice global {last_row['val_dice_global']:.4f} "
+        f"| train loss {last_row['train_loss']:.5f}")
+    if stopped_early:
+        log(f"  Stopped early after {last_row['epoch']} epochs.")
     log("=" * 90)
     log()
 
@@ -485,6 +453,7 @@ def main():
         positive_only=config["positive_only"],
         min_mask_sum=config["min_mask_sum"],
         preload=preload,
+        prompt_mode=config.get("prompt_mode", "gt_box"),
     )
 
     summaries = []
@@ -501,12 +470,11 @@ def main():
 
     # final overview of all experiments
     print("\n" + "=" * 90)
-    print(f"{'method':<14}{'loss':<16}{'best ep':>8}{'best val loss':>15}"
-          f"{'val Dice@best':>15}{'max val Dice':>14}")
+    print(f"{'method':<10}{'loss':<16}{'epochs':>7}{'best ep':>8}{'val Dice glob':>15}{'val Dice mean':>15}")
     print("-" * 90)
-    for s in summaries:
-        print(f"{s['fine_tune_method']:<14}{s['loss_name']:<16}{s['best_epoch']:>8}"
-              f"{s['best_val_loss']:>15.6f}{s['best_val_dice']:>15.4f}{s['max_val_dice']:>14.4f}")
+    for s_ in summaries:
+        print(f"{s_['fine_tune_method']:<10}{s_['loss_name']:<16}{s_['epochs_completed']:>7}{s_['best_epoch']:>8}"
+              f"{s_['best_val_dice_global']:>15.4f}{s_['best_val_dice']:>15.4f}")
     print("=" * 90)
     print(f"Saved to {os.path.join(config['checkpoint_dir'], 'experiments_summary.csv')}")
 

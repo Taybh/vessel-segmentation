@@ -119,7 +119,7 @@ def get_loss_function(loss_name):
         return SoftclDiceLoss(iter_=3, smooth=1.0)
 
     elif loss_name == "dice_cldice":
-        return DiceclDiceLoss(alpha=0.5, iter_=3, smooth=1.0)
+        return DiceclDiceLoss(alpha=0.2, iter_=3, smooth=1.0)
 
     else:
         raise ValueError(f"Unknown loss function: {loss_name}")

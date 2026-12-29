@@ -12,18 +12,22 @@ patch_size: 256
 step: 256
 batch_size: 1 #20
 num_workers: 2
-positive_only: false
-min_mask_sum: 20
+positive_only: false        # all patches, also those without vessels
+min_mask_sum: 20            # only used when positive_only: true
+
+# prompt-free setup
+prompt_mode: none           # "none" = image only; "gt_box" = old setup with GT boxes
+train_mask_decoder: false   # LoRA only
 
 epochs: 50
 preload_volumes: auto
-early_stopping_patience: 5
+early_stopping_patience: 5  # stop after 5 epochs without a lower val loss
 debug_epochs: 2
 learning_rate: 0.0001
 
-checkpoint_dir: "./checkpoints_lora_losses"
+checkpoint_dir: "./checkpoints_lora_promptfree"
 
-loss_names: ["dice", "ce", "dice_ce", "dice_focal", "tversky", "focal_tversky"]#, "cldice", "dice_cldice"
+loss_names: ["dice_focal", "dice_ce", "dice", "ce", "focal_tversky", "tversky", "dice_cldice"]   # "cldice"
 fine_tune_methods: ["lora"] #, "mask_decoder", "adapter"
 data_dir: "./data/trainValidation_set"
 
@@ -44,4 +48,5 @@ resume: false
 
 eval_thresholds: [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]
 tune_threshold_on_val: true
-test_output_dir: "./checkpoints_lora_losses/test_results"
+test_checkpoint: best_model.pt
+# test_output_dir: not set -> results go to <checkpoint_dir>/test_results/best_model

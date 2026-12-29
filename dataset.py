@@ -47,24 +47,51 @@ def load_nifti_image(file_path: Path, is_mask: bool = False) -> np.ndarray:
     return data.astype(np.float32)
 
 
+def patch_starts(dim: int, patch_size: int = 256, step: int = 256) -> List[int]:
+    """
+    Start positions along one axis so that the WHOLE axis is covered.
+
+    Regular grid 0, step, 2*step, ... plus one extra patch aligned to the end
+    of the axis if the grid does not reach it. The extra patch overlaps its
+    neighbour instead of running past the image border, so every patch is a
+    full patch of real image content (no padding).
+
+    Examples (patch 256, step 256):
+        480 -> [0, 224]
+        512 -> [0, 256]
+        640 -> [0, 256, 384]
+        200 -> [0]            (smaller than a patch: padded in __getitem__)
+    """
+    if dim <= patch_size:
+        return [0]
+    starts = list(range(0, dim - patch_size + 1, step))
+    if starts[-1] + patch_size < dim:
+        starts.append(dim - patch_size)
+    return starts
+
+
 def build_patch_index_for_volume(
     shape: Tuple[int, int, int],
     patch_size: int = 256,
     step: int = 256
 ) -> List[Tuple[int, int, int]]:
     """
-    Build a list of (z, x, y) patch coordinates for one volume.
-    Assumes slice axis is axis=2 (z).
+    Build a list of (z, x, y) patch coordinates for one volume that covers
+    every voxel of every slice. Assumes slice axis is axis=2 (z).
     """
     x_dim, y_dim, z_dim = shape
-    index = []
+    xs = patch_starts(x_dim, patch_size, step)
+    ys = patch_starts(y_dim, patch_size, step)
 
-    for z in range(z_dim):
-        for x in range(0, x_dim - patch_size + 1, step):
-            for y in range(0, y_dim - patch_size + 1, step):
-                index.append((z, x, y))
+    return [(z, x, y) for z in range(z_dim) for x in xs for y in ys]
 
-    return index
+
+def pad_to_size(arr: np.ndarray, size: int) -> np.ndarray:
+    """Zero-pad a 2D patch at the bottom/right to (size, size). Only used if an image axis < patch size."""
+    h, w = arr.shape[:2]
+    if h == size and w == size:
+        return arr
+    return np.pad(arr, ((0, size - h), (0, size - w)), mode="constant")
 
 
 def find_data_mask_pairs(data_dir: str) -> List[Tuple[Path, Path]]:
@@ -168,7 +195,7 @@ class PatchDataset(Dataset):
         """
         Args:
             pairs: list of (image_path, mask_path)
-            get_bounding_box_fn: function(mask) -> box
+            get_bounding_box_fn: function(mask) -> box, or None for prompt-free
                 (use partial(get_bounding_box, perturb=False) for val/test)
             patch_size: 2D patch size
             step: stride between patches
@@ -191,6 +218,7 @@ class PatchDataset(Dataset):
 
         # stores (volume_idx, z, x, y)
         self.patch_index: List[Tuple[int, int, int, int]] = []
+        self._n_vessel: List[int] = []   # vessel pixels per indexed patch (for statistics)
 
         # all volumes in RAM (used when preload=True)
         self.images: List[np.ndarray] = []
@@ -224,14 +252,12 @@ class PatchDataset(Dataset):
                 step=self.step
             )
 
-            if self.positive_only:
-                for z, x, y in coords:
-                    mask_patch = mask[x:x+self.patch_size, y:y+self.patch_size, z]
-                    if np.sum(mask_patch) >= self.min_mask_sum:
-                        self.patch_index.append((volume_idx, z, x, y))
-            else:
-                for z, x, y in coords:
-                    self.patch_index.append((volume_idx, z, x, y))
+            for z, x, y in coords:
+                n_vessel = int(np.sum(mask[x:x+self.patch_size, y:y+self.patch_size, z]))
+                if self.positive_only and n_vessel < self.min_mask_sum:
+                    continue
+                self.patch_index.append((volume_idx, z, x, y))
+                self._n_vessel.append(n_vessel)
 
             if self.preload:
                 self.images.append(img)
@@ -240,7 +266,9 @@ class PatchDataset(Dataset):
                 del img
                 del mask
 
-        print(f"Total patches indexed: {len(self.patch_index)}")
+        n_empty = sum(1 for e in self._n_vessel if e == 0)
+        print(f"Total patches indexed: {len(self.patch_index)} "
+              f"({n_empty} without any vessel pixel, {100 * n_empty / max(len(self.patch_index), 1):.1f}%)")
         if self.preload:
             gb = sum(a.nbytes for a in self.images + self.masks) / 1e9
             print(f"Volumes kept in RAM: {len(self.images)} ({gb:.2f} GB)")
@@ -275,6 +303,10 @@ class PatchDataset(Dataset):
         img_patch = image[x:x+self.patch_size, y:y+self.patch_size, z]
         mask_patch = mask[x:x+self.patch_size, y:y+self.patch_size, z]
 
+        # only needed if an image axis is smaller than the patch size
+        img_patch = pad_to_size(img_patch, self.patch_size)
+        mask_patch = pad_to_size(mask_patch, self.patch_size)
+
         if self.normalize:
             img_patch = normalize_image(img_patch)          # -> [0, 1]
         else:
@@ -289,18 +321,20 @@ class PatchDataset(Dataset):
 
         ground_truth_mask = np.array(mask_patch)
 
-        # get bounding box prompt
-        prompt = self.get_bounding_box_fn(ground_truth_mask)
-
-        # prepare image and prompt for the model
+        # prepare image (and, only in "gt_box" mode, the box prompt) for the model
         # do_rescale=False: the image is already in [0, 1]; without this the
         # processor divides by 255 again and SAM sees an almost blank image.
-        inputs = self.processor(
-            image_for_processor,
-            input_boxes=[[prompt]],
-            do_rescale=False,
-            return_tensors="pt"
-        )
+        if self.get_bounding_box_fn is None:
+            # prompt-free: no box, no points -> the model only gets the image
+            inputs = self.processor(image_for_processor, do_rescale=False, return_tensors="pt")
+        else:
+            prompt = self.get_bounding_box_fn(ground_truth_mask)   # box from the GT mask
+            inputs = self.processor(
+                image_for_processor,
+                input_boxes=[[prompt]],
+                do_rescale=False,
+                return_tensors="pt"
+            )
 
         # remove batch dimension added by processor, and convert float64 -> float32.
         # SamProcessor returns input_boxes as float64; Apple GPUs (MPS) cannot use
@@ -316,6 +350,22 @@ class PatchDataset(Dataset):
         return inputs
 
 
+def box_functions(prompt_mode: str):
+    """
+    Returns (train_box_fn, eval_box_fn) for the chosen prompt mode.
+
+    "none"   -> (None, None): prompt-free, the model only gets the image.
+                Nothing from the ground truth is given to the model.
+    "gt_box" -> box from the GT mask (training: randomly enlarged by 0-19 px,
+                validation/test: tight). Only an upper bound - needs the GT.
+    """
+    if prompt_mode == "none":
+        return None, None
+    if prompt_mode == "gt_box":
+        return get_bounding_box, partial(get_bounding_box, perturb=False)
+    raise ValueError(f"Unknown prompt_mode: {prompt_mode!r} (use 'none' or 'gt_box')")
+
+
 def create_datasets_and_loaders(
     data_dir: str,
     processor,
@@ -328,6 +378,7 @@ def create_datasets_and_loaders(
     positive_only: bool = True,
     min_mask_sum: int = 1,
     preload: bool = True,
+    prompt_mode: str = "gt_box",
 ):
     """
     Full pipeline:
@@ -340,12 +391,14 @@ def create_datasets_and_loaders(
     train_pairs, val_pairs = split_train_val(pairs, val_ratio=val_ratio, seed=seed)
 
     print(f"Train volumes: {len(train_pairs)}")
-    print(f"Val volumes:   {len(val_pairs)}")
+    print(f"Val volumes:   {len(val_pairs)}", [strip_nii_suffix(img.name) for img, _ in val_pairs])
+
+    train_box_fn, val_box_fn = box_functions(prompt_mode)
 
     train_dataset = PatchDataset(
         pairs=train_pairs,
         processor=processor,
-        get_bounding_box_fn=get_bounding_box,                          # random box jitter
+        get_bounding_box_fn=train_box_fn,
         patch_size=patch_size,
         step=step,
         normalize=True,
@@ -357,7 +410,7 @@ def create_datasets_and_loaders(
     val_dataset = PatchDataset(
         pairs=val_pairs,
         processor=processor,
-        get_bounding_box_fn=partial(get_bounding_box, perturb=False),  # fixed boxes
+        get_bounding_box_fn=val_box_fn,
         patch_size=patch_size,
         step=step,
         normalize=True,
@@ -372,7 +425,7 @@ def create_datasets_and_loaders(
         shuffle=True,
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),   # pinning only helps (and is only supported) on NVIDIA GPUs
-        persistent_workers=num_workers > 0,
+        persistent_workers=num_workers > 0,   # create workers ONCE, not at every epoch
     )
 
     val_loader = DataLoader(
@@ -381,7 +434,7 @@ def create_datasets_and_loaders(
         shuffle=False,
         num_workers=num_workers,
         pin_memory=torch.cuda.is_available(),   # pinning only helps (and is only supported) on NVIDIA GPUs
-        persistent_workers=num_workers > 0,
+        persistent_workers=num_workers > 0,   # create workers ONCE, not at every epoch
     )
 
     return train_dataset, val_dataset, train_loader, val_loader
