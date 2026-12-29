@@ -8,9 +8,20 @@ import torch
 import yaml
 
 
+# Short names for model_name in config.yaml. A full Hugging Face id
+# (e.g. "facebook/sam-vit-base") or a local folder also works as before.
+MODEL_ALIASES = {
+    "sam": "facebook/sam-vit-base",
+    "medsam": "flaviagiammarino/medsam-vit-base",
+}
+
+
 def load_config(path):
     with open(path, "r") as f:
-        return yaml.safe_load(f)
+        config = yaml.safe_load(f)
+    name = str(config.get("model_name", "")).strip()
+    config["model_name"] = MODEL_ALIASES.get(name.lower(), name)   # "medsam" -> its Hugging Face id
+    return config
 
 
 def set_seed(seed):
@@ -133,3 +144,25 @@ def load_checkpoint(path):
     checkpoints you created yourself.
     """
     return torch.load(path, map_location="cpu", weights_only=False)
+
+
+def image_normalize_setting(config):
+    """
+    config["image_normalize"]: "auto" (default) -> None = use the model's own
+    preprocessor_config.json (SAM: ImageNet mean/std, MedSAM: none);
+    true / false -> force ImageNet normalisation on / off.
+    """
+    v = config.get("image_normalize", "auto")
+    if v is None or (isinstance(v, str) and v.lower() == "auto"):
+        return None
+    return bool(v)
+
+
+def describe_preprocessing(processor, image_normalize):
+    """One line saying what normalisation the images really get."""
+    ip = processor.image_processor
+    on = ip.do_normalize if image_normalize is None else image_normalize
+    src = "model default" if image_normalize is None else "forced by config"
+    if on:
+        return f"ImageNet normalisation ON ({src}): mean {list(ip.image_mean)}, std {list(ip.image_std)}"
+    return f"ImageNet normalisation OFF ({src}): images stay in [0, 1]"

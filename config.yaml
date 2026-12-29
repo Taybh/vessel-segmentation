@@ -1,4 +1,5 @@
-model_name: "facebook/sam-vit-base"
+model_name: "medsam"          # "sam" (facebook/sam-vit-base) or "medsam" (flaviagiammarino/medsam-vit-base); a full Hugging Face id also works
+image_normalize: auto       # auto = the model's own setting (SAM: ImageNet mean/std, MedSAM: none); true / false = force on / off
 
 backbones:
   - sam
@@ -25,7 +26,7 @@ early_stopping_patience: 5  # stop after 5 epochs without a lower val loss
 debug_epochs: 2
 learning_rate: 0.0001
 
-checkpoint_dir: "./checkpoints_lora_promptfree"
+checkpoint_dir: "./checkpoints_medsam_lora_promptfree"    #"./checkpoints_lora_promptfree"   # for MedSAM: "./checkpoints_medsam_lora_promptfree"
 
 loss_names: ["dice_focal", "dice_ce", "dice", "ce", "focal_tversky", "tversky", "dice_cldice"]   # "cldice"
 fine_tune_methods: ["lora"] #, "mask_decoder", "adapter"

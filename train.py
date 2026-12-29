@@ -25,6 +25,8 @@ from utils import (
     save_checkpoint,
     load_checkpoint,
     set_rng_state,
+    image_normalize_setting,
+    describe_preprocessing,
 )
 
 
@@ -255,6 +257,7 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     log(f"EXPERIMENT: {fine_tune_method} + {loss_name}")
     log("=" * 90)
     log(f"Model:              {config['model_name']}")
+    log(f"Preprocessing:      {config.get('_preprocessing', '')}")
     log(f"Trainable params:   {n_trainable:,} / {n_total:,} ({100 * n_trainable / n_total:.3f}%)")
     log(f"Mask decoder:       {'trained' if config.get('train_mask_decoder', False) else 'frozen'}")
     log(f"Prompt mode:        {config.get('prompt_mode', 'gt_box')}")
@@ -368,6 +371,7 @@ def run_experiment(config, fine_tune_method, loss_name, train_loader, val_loader
     summary = {
         "fine_tune_method": fine_tune_method,
         "loss_name": loss_name,
+        "model_name": config["model_name"],
         "prompt_mode": config.get("prompt_mode", "gt_box"),
         "train_mask_decoder": bool(config.get("train_mask_decoder", False)),
         "learning_rate": config["learning_rate"],
@@ -440,6 +444,9 @@ def main():
     print(f"preload_volumes = {preload} ({preload_setting!r} in config)")
 
     processor = SamProcessor.from_pretrained(config["model_name"])
+    image_normalize = image_normalize_setting(config)
+    config["_preprocessing"] = describe_preprocessing(processor, image_normalize)
+    print(f"Model: {config['model_name']} | {config['_preprocessing']}")
 
     train_dataset, val_dataset, train_loader, val_loader = create_datasets_and_loaders(
         data_dir=config["data_dir"],
@@ -454,6 +461,7 @@ def main():
         min_mask_sum=config["min_mask_sum"],
         preload=preload,
         prompt_mode=config.get("prompt_mode", "gt_box"),
+        image_normalize=image_normalize,
     )
 
     summaries = []

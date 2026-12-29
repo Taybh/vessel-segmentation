@@ -39,7 +39,8 @@ from dataset import (
     strip_nii_suffix,
 )
 from model import build_model, predict_masks
-from utils import load_config, set_seed, get_device, load_checkpoint
+from utils import (load_config, set_seed, get_device, load_checkpoint,
+                   image_normalize_setting, describe_preprocessing)
 
 
 METRICS = ["dice", "iou", "precision", "recall", "cldice", "pred_fg", "gt_fg"]
@@ -73,6 +74,7 @@ def build_eval_dataset(pairs, processor, config, preload):
         positive_only=config["positive_only"],
         min_mask_sum=config["min_mask_sum"],
         preload=preload,
+        image_normalize=image_normalize_setting(config),
     )
 
 
@@ -244,6 +246,8 @@ def main():
     os.makedirs(os.path.join(out_dir, "per_patch"), exist_ok=True)
 
     processor = SamProcessor.from_pretrained(config["model_name"])
+    print(f"Model: {config['model_name']} | "
+          f"{describe_preprocessing(processor, image_normalize_setting(config))}")
 
     # ---------------- data ----------------
     trainval_pairs = find_data_mask_pairs(config["data_dir"])

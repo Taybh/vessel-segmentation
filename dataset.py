@@ -191,6 +191,7 @@ class PatchDataset(Dataset):
         positive_only: bool = False,
         min_mask_sum: int = 1,
         preload: bool = True,
+        image_normalize: Optional[bool] = None,
     ):
         """
         Args:
@@ -202,6 +203,10 @@ class PatchDataset(Dataset):
             normalize: whether to min-max normalize each image patch
             positive_only: if True, keep only patches with some mask foreground
             min_mask_sum: minimum number of positive pixels to keep a mask patch
+            image_normalize: ImageNet mean/std normalisation in the processor.
+                None = use the processor's own setting from the model's
+                preprocessor_config.json (SAM: on, MedSAM: off).
+                True / False = force it on / off.
             preload: if True, keep all volumes in RAM (fast with shuffle=True).
                      If False, fall back to caching one volume at a time
                      (low RAM, but slow with shuffling).
@@ -215,6 +220,8 @@ class PatchDataset(Dataset):
         self.positive_only = positive_only
         self.min_mask_sum = min_mask_sum
         self.preload = preload
+        # extra processor arguments; empty = the model's own preprocessing settings
+        self.processor_kwargs = {} if image_normalize is None else {"do_normalize": bool(image_normalize)}
 
         # stores (volume_idx, z, x, y)
         self.patch_index: List[Tuple[int, int, int, int]] = []
@@ -326,14 +333,16 @@ class PatchDataset(Dataset):
         # processor divides by 255 again and SAM sees an almost blank image.
         if self.get_bounding_box_fn is None:
             # prompt-free: no box, no points -> the model only gets the image
-            inputs = self.processor(image_for_processor, do_rescale=False, return_tensors="pt")
+            inputs = self.processor(image_for_processor, do_rescale=False,
+                                    return_tensors="pt", **self.processor_kwargs)
         else:
             prompt = self.get_bounding_box_fn(ground_truth_mask)   # box from the GT mask
             inputs = self.processor(
                 image_for_processor,
                 input_boxes=[[prompt]],
                 do_rescale=False,
-                return_tensors="pt"
+                return_tensors="pt",
+                **self.processor_kwargs,
             )
 
         # remove batch dimension added by processor, and convert float64 -> float32.
@@ -379,6 +388,7 @@ def create_datasets_and_loaders(
     min_mask_sum: int = 1,
     preload: bool = True,
     prompt_mode: str = "gt_box",
+    image_normalize: Optional[bool] = None,
 ):
     """
     Full pipeline:
@@ -405,6 +415,7 @@ def create_datasets_and_loaders(
         positive_only=positive_only,
         min_mask_sum=min_mask_sum,
         preload=preload,
+        image_normalize=image_normalize,
     )
 
     val_dataset = PatchDataset(
@@ -417,6 +428,7 @@ def create_datasets_and_loaders(
         positive_only=positive_only,
         min_mask_sum=min_mask_sum,
         preload=preload,
+        image_normalize=image_normalize,
     )
 
     train_loader = DataLoader(
