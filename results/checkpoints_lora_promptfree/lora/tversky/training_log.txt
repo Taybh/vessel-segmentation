@@ -1,0 +1,36 @@
+[2026-12-07 21:52:41] ==========================================================================================
+[2026-12-07 21:52:41] EXPERIMENT: lora + tversky
+[2026-12-07 21:52:41] ==========================================================================================
+[2026-12-07 21:52:41] Model:              facebook/sam-vit-base
+[2026-12-07 21:52:41] Trainable params:   294,912 / 94,030,640 (0.314%)
+[2026-12-07 21:52:41] Mask decoder:       frozen
+[2026-12-07 21:52:41] Prompt mode:        none
+[2026-12-07 21:52:41] Learning rate:      0.0001
+[2026-12-07 21:52:41] Epochs:             max 50, early stopping after 5 epochs without improvement
+[2026-12-07 21:52:41] Best checkpoint by: val_loss (lower is better)
+[2026-12-07 21:52:41] Batch size:         1
+[2026-12-07 21:52:41] Train / val patches:  7,824 / 1,956
+[2026-12-07 21:52:41] Seed:               42
+[2026-12-07 21:52:41] Device:             cuda
+[2026-12-07 21:52:41] Output dir:         ./checkpoints_lora_promptfree/lora/tversky
+[2026-12-07 21:52:41] ------------------------------------------------------------------------------------------
+[2026-12-07 22:58:36] Epoch 001/50 | train 0.21327 | val 0.20539 | Dice glob 0.7198 (P 0.570 R 0.977) | Dice mean 0.7191 | pred fg 1.77% (GT 1.03%) | 3955s | * NEW BEST (first)
+[2026-12-07 22:58:37]    -> saved best_model.pt (epoch 1, val_loss 0.20539)
+[2026-12-08 00:04:31] Epoch 002/50 | train 0.16773 | val 0.21669 | Dice glob 0.6541 (P 0.493 R 0.970) | Dice mean 0.7077 | pred fg 2.03% (GT 1.03%) | 3953s | best val_loss 0.20539 @ epoch 1 (1 epochs ago)
+[2026-12-08 01:10:28] Epoch 003/50 | train 0.16029 | val 0.19176 | Dice glob 0.7209 (P 0.577 R 0.961) | Dice mean 0.7443 | pred fg 1.72% (GT 1.03%) | 3956s | * NEW BEST (val_loss 0.20539 -> 0.19176)
+[2026-12-08 01:10:28]    -> saved best_model.pt (epoch 3, val_loss 0.19176)
+[2026-12-08 02:16:26] Epoch 004/50 | train 0.15627 | val 0.22003 | Dice glob 0.7016 (P 0.549 R 0.972) | Dice mean 0.7002 | pred fg 1.83% (GT 1.03%) | 3957s | best val_loss 0.19176 @ epoch 3 (1 epochs ago)
+[2026-12-08 03:22:23] Epoch 005/50 | train 0.15295 | val 0.21217 | Dice glob 0.7203 (P 0.571 R 0.976) | Dice mean 0.7103 | pred fg 1.77% (GT 1.03%) | 3957s | best val_loss 0.19176 @ epoch 3 (2 epochs ago)
+[2026-12-08 04:28:17] Epoch 006/50 | train 0.15057 | val 0.20206 | Dice glob 0.7346 (P 0.592 R 0.969) | Dice mean 0.7264 | pred fg 1.69% (GT 1.03%) | 3953s | best val_loss 0.19176 @ epoch 3 (3 epochs ago)
+[2026-12-08 05:34:14] Epoch 007/50 | train 0.14866 | val 0.22804 | Dice glob 0.6964 (P 0.541 R 0.978) | Dice mean 0.6890 | pred fg 1.87% (GT 1.03%) | 3956s | best val_loss 0.19176 @ epoch 3 (4 epochs ago)
+[2026-12-08 06:40:10] Epoch 008/50 | train 0.14689 | val 0.22489 | Dice glob 0.6930 (P 0.538 R 0.973) | Dice mean 0.6936 | pred fg 1.87% (GT 1.03%) | 3955s | best val_loss 0.19176 @ epoch 3 (5 epochs ago)
+[2026-12-08 06:40:11] EARLY STOPPING at epoch 8: no improvement of val_loss for 5 epochs (best at epoch 3).
+[2026-12-08 06:40:11] Training time this session: 527.5 min
+[2026-12-08 06:40:11] ------------------------------------------------------------------------------------------
+[2026-12-08 06:40:11] SUMMARY lora + tversky
+[2026-12-08 06:40:11]   Best checkpoint:  epoch 3/8 -> ./checkpoints_lora_promptfree/lora/tversky/best_model.pt
+[2026-12-08 06:40:11]     val Dice global 0.7209 | val Dice mean 0.7443 | val loss 0.19176 | train loss 0.16029
+[2026-12-08 06:40:11]   Final epoch:      val Dice global 0.6930 | train loss 0.14689
+[2026-12-08 06:40:11]   Stopped early after 8 epochs.
+[2026-12-08 06:40:11] ==========================================================================================
+

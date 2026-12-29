@@ -1,0 +1,20 @@
+{
+  "fine_tune_method": "lora",
+  "loss_name": "dice_cldice",
+  "prompt_mode": "none",
+  "train_mask_decoder": false,
+  "learning_rate": 0.0001,
+  "trainable_params": 294912,
+  "selection_metric": "val_loss",
+  "epochs_completed": 11,
+  "stopped_early": true,
+  "best_epoch": 6,
+  "best_val_dice_global": 0.7889532203973363,
+  "best_val_dice": 0.7847433462718755,
+  "best_val_loss": 0.21301213869394578,
+  "best_train_loss": 0.16681363297329266,
+  "final_val_dice_global": 0.7595877137279101,
+  "final_train_loss": 0.1586602717620875,
+  "best_checkpoint": "./checkpoints_lora_promptfree/lora/dice_cldice/best_model.pt",
+  "last_checkpoint": "./checkpoints_lora_promptfree/lora/dice_cldice/last_model.pt"
+}

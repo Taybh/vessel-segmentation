@@ -1,0 +1,40 @@
+[2026-11-27 11:52:06] ==========================================================================================
+[2026-11-27 11:52:06] EXPERIMENT: lora + dice_ce
+[2026-11-27 11:52:06] ==========================================================================================
+[2026-11-27 11:52:06] Model:              facebook/sam-vit-base
+[2026-11-27 11:52:06] Trainable params:   294,912 / 94,030,640 (0.314%)
+[2026-11-27 11:52:06] Mask decoder:       frozen
+[2026-11-27 11:52:06] Prompt mode:        none
+[2026-11-27 11:52:06] Learning rate:      0.0001
+[2026-11-27 11:52:06] Epochs:             max 50, early stopping after 5 epochs without improvement
+[2026-11-27 11:52:06] Best checkpoint by: val_loss (lower is better)
+[2026-11-27 11:52:06] Batch size:         1
+[2026-11-27 11:52:06] Train / val patches:  7,824 / 1,956
+[2026-11-27 11:52:06] Seed:               42
+[2026-11-27 11:52:06] Device:             cuda
+[2026-11-27 11:52:06] Output dir:         ./checkpoints_lora_promptfree/lora/dice_ce
+[2026-11-27 11:52:06] ------------------------------------------------------------------------------------------
+[2026-11-27 12:57:46] Epoch 001/50 | train 0.29644 | val 0.24020 | Dice glob 0.7986 (P 0.686 R 0.955) | Dice mean 0.7904 | pred fg 1.44% (GT 1.03%) | 3940s | * NEW BEST (first)
+[2026-11-27 12:57:47]    -> saved best_model.pt (epoch 1, val_loss 0.24020)
+[2026-11-27 14:03:22] Epoch 002/50 | train 0.20861 | val 0.29169 | Dice glob 0.7562 (P 0.621 R 0.967) | Dice mean 0.7443 | pred fg 1.61% (GT 1.03%) | 3934s | best val_loss 0.24020 @ epoch 1 (1 epochs ago)
+[2026-11-27 15:08:59] Epoch 003/50 | train 0.19578 | val 0.23893 | Dice glob 0.7898 (P 0.676 R 0.949) | Dice mean 0.7914 | pred fg 1.45% (GT 1.03%) | 3937s | * NEW BEST (val_loss 0.24020 -> 0.23893)
+[2026-11-27 15:09:00]    -> saved best_model.pt (epoch 3, val_loss 0.23893)
+[2026-11-27 16:14:39] Epoch 004/50 | train 0.18947 | val 0.24077 | Dice glob 0.7959 (P 0.690 R 0.941) | Dice mean 0.7887 | pred fg 1.41% (GT 1.03%) | 3938s | best val_loss 0.23893 @ epoch 3 (1 epochs ago)
+[2026-11-27 17:20:17] Epoch 005/50 | train 0.18497 | val 0.26718 | Dice glob 0.7726 (P 0.648 R 0.957) | Dice mean 0.7671 | pred fg 1.53% (GT 1.03%) | 3938s | best val_loss 0.23893 @ epoch 3 (2 epochs ago)
+[2026-11-27 18:26:06] Epoch 006/50 | train 0.18182 | val 0.23495 | Dice glob 0.8069 (P 0.711 R 0.933) | Dice mean 0.7937 | pred fg 1.36% (GT 1.03%) | 3948s | * NEW BEST (val_loss 0.23893 -> 0.23495)
+[2026-11-27 18:26:06]    -> saved best_model.pt (epoch 6, val_loss 0.23495)
+[2026-11-27 19:31:57] Epoch 007/50 | train 0.17869 | val 0.25076 | Dice glob 0.7900 (P 0.676 R 0.949) | Dice mean 0.7808 | pred fg 1.45% (GT 1.03%) | 3950s | best val_loss 0.23495 @ epoch 6 (1 epochs ago)
+[2026-11-27 20:37:47] Epoch 008/50 | train 0.17640 | val 0.26570 | Dice glob 0.7735 (P 0.649 R 0.956) | Dice mean 0.7677 | pred fg 1.52% (GT 1.03%) | 3949s | best val_loss 0.23495 @ epoch 6 (2 epochs ago)
+[2026-11-27 21:43:39] Epoch 009/50 | train 0.17415 | val 0.27744 | Dice glob 0.7662 (P 0.641 R 0.952) | Dice mean 0.7580 | pred fg 1.54% (GT 1.03%) | 3951s | best val_loss 0.23495 @ epoch 6 (3 epochs ago)
+[2026-11-27 22:49:29] Epoch 010/50 | train 0.17229 | val 0.25846 | Dice glob 0.7839 (P 0.665 R 0.954) | Dice mean 0.7737 | pred fg 1.48% (GT 1.03%) | 3949s | best val_loss 0.23495 @ epoch 6 (4 epochs ago)
+[2026-11-27 23:55:24] Epoch 011/50 | train 0.17026 | val 0.28188 | Dice glob 0.7535 (P 0.622 R 0.956) | Dice mean 0.7559 | pred fg 1.59% (GT 1.03%) | 3954s | best val_loss 0.23495 @ epoch 6 (5 epochs ago)
+[2026-11-27 23:55:24] EARLY STOPPING at epoch 11: no improvement of val_loss for 5 epochs (best at epoch 6).
+[2026-11-27 23:55:24] Training time this session: 723.3 min
+[2026-11-27 23:55:24] ------------------------------------------------------------------------------------------
+[2026-11-27 23:55:24] SUMMARY lora + dice_ce
+[2026-11-27 23:55:24]   Best checkpoint:  epoch 6/11 -> ./checkpoints_lora_promptfree/lora/dice_ce/best_model.pt
+[2026-11-27 23:55:24]     val Dice global 0.8069 | val Dice mean 0.7937 | val loss 0.23495 | train loss 0.18182
+[2026-11-27 23:55:24]   Final epoch:      val Dice global 0.7535 | train loss 0.17026
+[2026-11-27 23:55:24]   Stopped early after 11 epochs.
+[2026-11-27 23:55:24] ==========================================================================================
+

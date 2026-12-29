@@ -1,0 +1,20 @@
+{
+  "fine_tune_method": "lora",
+  "loss_name": "focal_tversky",
+  "prompt_mode": "none",
+  "train_mask_decoder": false,
+  "learning_rate": 0.0001,
+  "trainable_params": 294912,
+  "selection_metric": "val_loss",
+  "epochs_completed": 11,
+  "stopped_early": true,
+  "best_epoch": 6,
+  "best_val_dice_global": 0.6984519685960281,
+  "best_val_dice": 0.7329121549333875,
+  "best_val_loss": 0.2888373848705996,
+  "best_train_loss": 0.240288900719967,
+  "final_val_dice_global": 0.6519547052019786,
+  "final_train_loss": 0.2311424237641683,
+  "best_checkpoint": "./checkpoints_lora_promptfree/lora/focal_tversky/best_model.pt",
+  "last_checkpoint": "./checkpoints_lora_promptfree/lora/focal_tversky/last_model.pt"
+}
