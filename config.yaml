@@ -28,7 +28,7 @@ learning_rate: 0.0001
 
 checkpoint_dir: "./checkpoints_medsam_lora_promptfree"    #"./checkpoints_lora_promptfree"   # for MedSAM: "./checkpoints_medsam_lora_promptfree"
 
-loss_names: ["dice_focal", "dice_ce", "dice", "ce", "focal_tversky", "tversky", "dice_cldice"]   # "cldice"
+loss_names: ["dice_focal", "dice_ce", "dice", "ce", "dice_cldice"]  # "focal_tversky", "tversky" # "cldice"
 fine_tune_methods: ["lora"] #, "mask_decoder", "adapter"
 data_dir: "./data/trainValidation_set"
 
